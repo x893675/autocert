@@ -156,6 +156,7 @@ pub fn render(
 ) -> String {
     let fullchain = fullchain.display();
     let key = key.display();
+    let redirects = redirect_lines(domain, upstream, public_port);
     let mut body = format!(
         "\
 server {{
@@ -167,15 +168,17 @@ server {{
     ssl_certificate_key {key};
 
     location / {{
-        proxy_pass {upstream};
+        set $autocert_upstream {upstream};
+        proxy_pass $autocert_upstream;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Host $http_host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-Port {public_port};
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
-"
+{redirects}"
     );
     for line in directives.lines() {
         let line = line.trim();
@@ -188,6 +191,23 @@ server {{
     }
     body.push_str("    }\n}\n");
     body
+}
+
+/// Rewrites absolute redirects onto the address the browser used.
+/// Nginx listens on 443 inside the container, so its default rewrite drops a public port such as 9443.
+fn redirect_lines(domain: &str, upstream: &str, public_port: u16) -> String {
+    let base = if public_port == 443 {
+        format!("https://{domain}/")
+    } else {
+        format!("https://{domain}:{public_port}/")
+    };
+    let upstream = format!("{}/", upstream.trim_end_matches('/'));
+    let mut lines = format!("        proxy_redirect {upstream} {base};\n");
+    if public_port != 443 {
+        lines.push_str(&format!("        proxy_redirect http://{domain}/ {base};\n"));
+        lines.push_str(&format!("        proxy_redirect https://{domain}/ {base};\n"));
+    }
+    lines
 }
 
 fn sync_site(state_dir: &Path, domain: &str, public_port: u16) -> Result<bool> {
@@ -312,7 +332,15 @@ mod tests {
         );
         assert_eq!(conf, rendered);
         assert!(conf.contains("server_name servicea.home.example.com;"));
-        assert!(conf.contains("proxy_pass http://servicea:8080;"));
+        assert!(conf.contains("set $autocert_upstream http://servicea:8080;"));
+        assert!(conf.contains("proxy_pass $autocert_upstream;"));
+        assert!(conf.contains("proxy_set_header Host $http_host;"));
+        assert!(conf.contains(
+            "proxy_redirect http://servicea:8080/ https://servicea.home.example.com:9443/;"
+        ));
+        assert!(conf.contains(
+            "proxy_redirect https://servicea.home.example.com/ https://servicea.home.example.com:9443/;"
+        ));
         assert!(conf.contains("X-Forwarded-Port 9443;"));
         assert!(conf.contains("proxy_read_timeout 300s;"));
         assert_eq!(

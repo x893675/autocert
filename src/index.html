@@ -164,7 +164,8 @@
         <div class="line">
           <input id="route-domain" placeholder="servicea.home.example.com" autocomplete="off" required>
           <input id="route-upstream" placeholder="http://servicea:8080" autocomplete="off" required>
-          <button type="submit">添加代理</button>
+          <button type="submit" id="route-submit">添加代理</button>
+          <button type="button" id="route-cancel" hidden>取消</button>
         </div>
         <div class="modes" role="group" aria-label="转发配置填写方式">
           <button type="button" id="mode-form" aria-pressed="true">表单</button>
@@ -302,6 +303,7 @@ function drawRoutes(items) {
     meta.textContent = item.upstream + (item.directives ? "\n" + item.directives : "");
     const actions = document.createElement("div");
     actions.className = "actions";
+    actions.append(button("修改", () => loadRoute(item)));
     actions.append(button("删除", () => {
       if (confirm("删除 " + item.domain + " 的代理、证书和私钥？")) removeRoute(item.domain);
     }, "danger"));
@@ -508,6 +510,40 @@ function resetDirectives() {
   setDirectiveMode("form");
 }
 
+function resetRouteForm() {
+  const domain = document.querySelector("#route-domain");
+  domain.value = "";
+  domain.readOnly = false;
+  document.querySelector("#route-upstream").value = "";
+  document.querySelector("#route-submit").textContent = "添加代理";
+  document.querySelector("#route-cancel").hidden = true;
+  resetDirectives();
+}
+
+function loadRoute(item) {
+  const domain = document.querySelector("#route-domain");
+  domain.value = item.domain;
+  domain.readOnly = true;
+  document.querySelector("#route-upstream").value = item.upstream;
+  const parsed = parseRawDirectives(item.directives || "");
+  document.querySelector("#directive-rows").replaceChildren();
+  if (parsed) {
+    if (parsed.length === 0) addDirectiveRow();
+    for (const [name, value] of parsed) addDirectiveRow(name, value);
+    document.querySelector("#route-directives").value = item.directives || "";
+    setDirectiveMode("form");
+  } else {
+    addDirectiveRow();
+    document.querySelector("#route-directives").value = item.directives || "";
+    setDirectiveMode("raw");
+  }
+  document.querySelector("#route-submit").textContent = "保存";
+  document.querySelector("#route-cancel").hidden = false;
+  routeNote.textContent = "";
+  document.querySelector("#route-form").scrollIntoView({ block: "nearest" });
+  document.querySelector("#route-upstream").focus();
+}
+
 function setDirectiveMode(mode) {
   directiveMode = mode;
   const form = mode === "form";
@@ -542,7 +578,11 @@ document.querySelector("#mode-raw").addEventListener("click", () => {
   routeNote.textContent = "";
   setDirectiveMode("raw");
 });
-resetDirectives();
+document.querySelector("#route-cancel").addEventListener("click", () => {
+  routeNote.textContent = "";
+  resetRouteForm();
+});
+resetRouteForm();
 
 document.querySelector("#route-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -566,9 +606,7 @@ document.querySelector("#route-form").addEventListener("submit", async (event) =
         directives,
       }),
     });
-    domain.value = "";
-    upstream.value = "";
-    resetDirectives();
+    resetRouteForm();
     await refresh();
   } catch (error) {
     routeNote.textContent = error.message;

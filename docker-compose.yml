@@ -1,12 +1,11 @@
 # From the repository root: docker compose --env-file .env up --build
 # HTTPS is published on ${NGINX_PUBLISH_PORT:-9443}. Upstream addresses are dialed from the nginx container.
+# Backends join the proxy network and are reached by container name, for example http://couchdb:5984.
 # .env needs API_KEY, ACME_EMAIL, ACME_EAB_KID, ACME_EAB_HMAC_KEY,
 # ALIDNS_DOMAIN, ALIBABA_CLOUD_ACCESS_KEY_ID, ALIBABA_CLOUD_ACCESS_KEY_SECRET.
 services:
   autocert:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/x893675/autocert:latest
     ports:
       - "8080:8080"
     environment:
@@ -39,7 +38,14 @@ services:
       - ./deploy/nginx/entrypoint.sh:/entrypoint.sh:ro
     depends_on:
       - autocert
+    networks:
+      - default
+      - proxy
     restart: unless-stopped
 
 volumes:
   certs:
+
+networks:
+  proxy:
+    name: proxy

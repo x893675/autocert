@@ -235,6 +235,7 @@ mod tests {
         assert!(page.contains("证书签发"), "{page}");
         assert!(page.contains("代理"), "{page}");
         assert!(page.contains("增加一行"), "{page}");
+        assert!(page.contains("修改"), "{page}");
         assert!(page.contains("原生配置"), "{page}");
 
         let denied = client
