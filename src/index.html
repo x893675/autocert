@@ -55,7 +55,7 @@
   #login, #desk { margin-top: 28px; }
   label { display: block; color: var(--faint); margin-bottom: 8px; }
   .line { display: flex; gap: 8px; }
-  input {
+  input, textarea {
     flex: 1;
     min-width: 0;
     border: 0;
@@ -65,7 +65,32 @@
     font: inherit;
     padding: 8px 2px;
   }
-  input:focus { outline: 2px solid transparent; border-bottom-color: var(--seal); }
+  input:focus, textarea:focus { outline: 2px solid transparent; border-bottom-color: var(--seal); }
+  textarea, select {
+    width: 100%;
+    min-height: 72px;
+    resize: vertical;
+    margin-top: 8px;
+    border: 0;
+    border-bottom: 1px solid var(--ink);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 8px 2px;
+  }
+  select { min-height: 0; margin-top: 0; }
+  select:focus { outline: 2px solid transparent; border-bottom-color: var(--seal); }
+  h2 { margin: 32px 0 12px; font-size: 26px; font-weight: 500; }
+  .modes { display: flex; gap: 8px; margin: 14px 0 4px; }
+  .modes button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  .directive-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) auto;
+    gap: 8px;
+    align-items: end;
+    margin-top: 8px;
+  }
+  #add-directive { margin-top: 10px; }
   button, .linkish {
     border: 1px solid var(--ink);
     background: transparent;
@@ -95,13 +120,13 @@
   .status { font-size: 15px; }
   .status.ready { color: var(--moss); }
   .status.waiting { color: var(--wait); }
-  .meta { color: var(--faint); font-size: 14px; }
+  .meta { color: var(--faint); font-size: 14px; white-space: pre-wrap; }
   .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
   .actions button { padding: 4px 8px; font-size: 14px; }
   .empty { color: var(--faint); padding: 18px 0; }
   .foot { margin-top: 18px; }
   @media (max-width: 720px) {
-    .row { grid-template-columns: 1fr; }
+    .row, .directive-row { grid-template-columns: 1fr; }
     .actions { justify-content: flex-start; }
     h1 { font-size: 32px; }
   }
@@ -133,6 +158,27 @@
       </form>
       <p id="desk-note" class="note" role="status"></p>
       <div id="ledger" class="ledger"></div>
+
+      <h2>代理</h2>
+      <form id="route-form">
+        <div class="line">
+          <input id="route-domain" placeholder="servicea.home.example.com" autocomplete="off" required>
+          <input id="route-upstream" placeholder="http://servicea:8080" autocomplete="off" required>
+          <button type="submit">添加代理</button>
+        </div>
+        <div class="modes" role="group" aria-label="转发配置填写方式">
+          <button type="button" id="mode-form" aria-pressed="true">表单</button>
+          <button type="button" id="mode-raw" aria-pressed="false">原生配置</button>
+        </div>
+        <div id="directive-form">
+          <div id="directive-rows"></div>
+          <button type="button" id="add-directive">增加一行</button>
+        </div>
+        <textarea id="route-directives" hidden placeholder="proxy_read_timeout 300s;"></textarea>
+      </form>
+      <p id="route-note" class="note" role="status"></p>
+      <p id="nginx-error" class="note" role="status"></p>
+      <div id="routes" class="ledger"></div>
       <p class="foot"><button type="button" id="leave">退出</button></p>
     </section>
   </main>
@@ -145,6 +191,9 @@ const desk = document.querySelector("#desk");
 const loginNote = document.querySelector("#login-note");
 const deskNote = document.querySelector("#desk-note");
 const ledger = document.querySelector("#ledger");
+const routes = document.querySelector("#routes");
+const routeNote = document.querySelector("#route-note");
+const nginxError = document.querySelector("#nginx-error");
 let timer = 0;
 
 function key() { return sessionStorage.getItem(storageKey) || ""; }
@@ -185,8 +234,10 @@ function showDesk() {
 
 async function refresh() {
   try {
-    const body = await api("/api/domains");
-    draw(body.domains || []);
+    const [domains, routeBody] = await Promise.all([api("/api/domains"), api("/api/routes")]);
+    draw(domains.domains || []);
+    drawRoutes(routeBody.routes || []);
+    nginxError.textContent = routeBody.nginxError || "";
   } catch (error) {
     if (key()) deskNote.textContent = error.message;
   }
@@ -228,6 +279,37 @@ function draw(domains) {
   }
 }
 
+function drawRoutes(items) {
+  routes.replaceChildren();
+  if (items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "还没有代理。添加后会为这个域名签发证书，证书就绪后 nginx 才会加载。";
+    routes.append(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("article");
+    row.className = "row";
+    const name = document.createElement("div");
+    name.className = "domain";
+    name.textContent = item.domain;
+    const status = document.createElement("div");
+    status.className = "status " + item.status;
+    status.textContent = (labels[item.status] || item.status) + (item.published ? " · 已加载" : "");
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = item.upstream + (item.directives ? "\n" + item.directives : "");
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    actions.append(button("删除", () => {
+      if (confirm("删除 " + item.domain + " 的代理、证书和私钥？")) removeRoute(item.domain);
+    }, "danger"));
+    row.append(name, status, meta, actions);
+    routes.append(row);
+  }
+}
+
 function button(text, onClick, className) {
   const node = document.createElement("button");
   node.type = "button";
@@ -265,6 +347,16 @@ async function download(domain, which) {
   URL.revokeObjectURL(link.href);
 }
 
+async function removeRoute(domain) {
+  routeNote.textContent = "";
+  try {
+    await api("/api/routes/remove", { method: "POST", body: JSON.stringify({ domain }) });
+    await refresh();
+  } catch (error) {
+    routeNote.textContent = error.message;
+  }
+}
+
 document.querySelector("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   sessionStorage.setItem(storageKey, document.querySelector("#key").value);
@@ -281,6 +373,206 @@ document.querySelector("#add-form").addEventListener("submit", async (event) => 
   const input = document.querySelector("#domain");
   await act("/api/domains", input.value);
   input.value = "";
+});
+
+const directiveGroups = [
+  ["超时", ["proxy_connect_timeout", "proxy_send_timeout", "proxy_read_timeout", "client_body_timeout", "send_timeout"]],
+  ["请求", ["proxy_http_version", "proxy_method", "proxy_set_header", "proxy_set_body", "proxy_pass_request_headers", "proxy_pass_request_body", "client_max_body_size", "client_body_buffer_size"]],
+  ["响应", ["proxy_redirect", "proxy_hide_header", "proxy_pass_header", "proxy_ignore_headers", "proxy_intercept_errors", "add_header", "expires"]],
+  ["Cookie", ["proxy_cookie_domain", "proxy_cookie_path", "proxy_cookie_flags"]],
+  ["缓冲", ["proxy_buffering", "proxy_request_buffering", "proxy_buffers", "proxy_buffer_size", "proxy_busy_buffers_size", "proxy_max_temp_file_size", "proxy_temp_file_write_size", "proxy_limit_rate"]],
+  ["上游失败", ["proxy_next_upstream", "proxy_next_upstream_tries", "proxy_next_upstream_timeout", "proxy_bind", "proxy_socket_keepalive", "proxy_force_ranges"]],
+  ["HTTPS 上游", ["proxy_ssl_server_name", "proxy_ssl_name", "proxy_ssl_verify", "proxy_ssl_protocols", "proxy_ssl_ciphers", "proxy_ssl_trusted_certificate", "proxy_ssl_verify_depth", "proxy_ssl_session_reuse", "proxy_ssl_certificate", "proxy_ssl_certificate_key"]],
+];
+const directiveHints = {
+  proxy_connect_timeout: "10s",
+  proxy_send_timeout: "60s",
+  proxy_read_timeout: "300s",
+  client_body_timeout: "60s",
+  send_timeout: "60s",
+  proxy_http_version: "1.1",
+  proxy_method: "POST",
+  proxy_set_header: "X-Real-IP $remote_addr",
+  proxy_set_body: "$request_body",
+  proxy_pass_request_headers: "on",
+  proxy_pass_request_body: "on",
+  client_max_body_size: "32m",
+  client_body_buffer_size: "16k",
+  proxy_redirect: "off",
+  proxy_hide_header: "X-Powered-By",
+  proxy_pass_header: "Server",
+  proxy_ignore_headers: "Expires Cache-Control",
+  proxy_intercept_errors: "on",
+  add_header: "X-Frame-Options SAMEORIGIN always",
+  expires: "off",
+  proxy_cookie_domain: "example.com home.example.com",
+  proxy_cookie_path: "/ /app",
+  proxy_cookie_flags: "~ secure samesite=lax",
+  proxy_buffering: "off",
+  proxy_request_buffering: "on",
+  proxy_buffers: "8 16k",
+  proxy_buffer_size: "16k",
+  proxy_busy_buffers_size: "32k",
+  proxy_max_temp_file_size: "0",
+  proxy_temp_file_write_size: "16k",
+  proxy_limit_rate: "0",
+  proxy_next_upstream: "error timeout http_502",
+  proxy_next_upstream_tries: "2",
+  proxy_next_upstream_timeout: "10s",
+  proxy_bind: "0.0.0.0",
+  proxy_socket_keepalive: "on",
+  proxy_force_ranges: "on",
+  proxy_ssl_server_name: "on",
+  proxy_ssl_name: "backend.internal",
+  proxy_ssl_verify: "off",
+  proxy_ssl_protocols: "TLSv1.2 TLSv1.3",
+  proxy_ssl_ciphers: "HIGH:!aNULL",
+  proxy_ssl_trusted_certificate: "/etc/ssl/certs/ca-certificates.crt",
+  proxy_ssl_verify_depth: "2",
+  proxy_ssl_session_reuse: "on",
+  proxy_ssl_certificate: "/data/client.crt",
+  proxy_ssl_certificate_key: "/data/client.key",
+};
+const knownDirectives = new Set(directiveGroups.flatMap((group) => group[1]));
+let directiveMode = "form";
+
+function addDirectiveRow(selected, value) {
+  const row = document.createElement("div");
+  row.className = "directive-row";
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", "指令");
+  const blank = document.createElement("option");
+  blank.value = "";
+  blank.textContent = "选择指令";
+  select.append(blank);
+  for (const [label, names] of directiveGroups) {
+    const group = document.createElement("optgroup");
+    group.label = label;
+    for (const name of names) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      group.append(option);
+    }
+    select.append(group);
+  }
+  const input = document.createElement("input");
+  input.setAttribute("aria-label", "值");
+  input.placeholder = "值";
+  input.autocomplete = "off";
+  if (selected) select.value = selected;
+  if (value) input.value = value;
+  select.addEventListener("change", () => {
+    input.placeholder = directiveHints[select.value] || "值";
+  });
+  input.placeholder = directiveHints[select.value] || "值";
+  const remove = button("移除", () => row.remove(), "danger");
+  row.append(select, input, remove);
+  document.querySelector("#directive-rows").append(row);
+}
+
+function directiveRows() {
+  return [...document.querySelectorAll(".directive-row")].map((row) => ({
+    key: row.querySelector("select").value,
+    value: row.querySelector("input").value.trim(),
+  }));
+}
+
+function formDirectives() {
+  const lines = [];
+  for (const row of directiveRows()) {
+    if (!row.key && !row.value) continue;
+    if (!row.key || !row.value) throw new Error("每一行都要选择指令并填写值");
+    if (/[;{}]/.test(row.value)) throw new Error("值里不能包含分号或大括号");
+    lines.push(row.key + " " + row.value + ";");
+  }
+  return lines.join("\n");
+}
+
+function parseRawDirectives(text) {
+  const rows = [];
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const match = trimmed.match(/^([A-Za-z0-9_]+)\s+([\s\S]+?);?$/);
+    if (!match || !knownDirectives.has(match[1])) return null;
+    rows.push([match[1], match[2].replace(/;$/, "").trim()]);
+  }
+  return rows;
+}
+
+function resetDirectives() {
+  document.querySelector("#directive-rows").replaceChildren();
+  addDirectiveRow();
+  document.querySelector("#route-directives").value = "";
+  setDirectiveMode("form");
+}
+
+function setDirectiveMode(mode) {
+  directiveMode = mode;
+  const form = mode === "form";
+  document.querySelector("#mode-form").setAttribute("aria-pressed", form ? "true" : "false");
+  document.querySelector("#mode-raw").setAttribute("aria-pressed", form ? "false" : "true");
+  document.querySelector("#directive-form").hidden = !form;
+  document.querySelector("#route-directives").hidden = form;
+}
+
+document.querySelector("#add-directive").addEventListener("click", () => addDirectiveRow());
+document.querySelector("#mode-form").addEventListener("click", () => {
+  if (directiveMode === "form") return;
+  const parsed = parseRawDirectives(document.querySelector("#route-directives").value);
+  if (!parsed) {
+    routeNote.textContent = "原生配置里有表单不认识的指令，请留在原生配置";
+    return;
+  }
+  routeNote.textContent = "";
+  document.querySelector("#directive-rows").replaceChildren();
+  if (parsed.length === 0) addDirectiveRow();
+  for (const [name, value] of parsed) addDirectiveRow(name, value);
+  setDirectiveMode("form");
+});
+document.querySelector("#mode-raw").addEventListener("click", () => {
+  if (directiveMode === "raw") return;
+  try {
+    document.querySelector("#route-directives").value = formDirectives();
+  } catch (error) {
+    routeNote.textContent = error.message;
+    return;
+  }
+  routeNote.textContent = "";
+  setDirectiveMode("raw");
+});
+resetDirectives();
+
+document.querySelector("#route-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const domain = document.querySelector("#route-domain");
+  const upstream = document.querySelector("#route-upstream");
+  const raw = document.querySelector("#route-directives");
+  routeNote.textContent = "";
+  let directives = "";
+  try {
+    directives = directiveMode === "form" ? formDirectives() : raw.value;
+  } catch (error) {
+    routeNote.textContent = error.message;
+    return;
+  }
+  try {
+    await api("/api/routes", {
+      method: "POST",
+      body: JSON.stringify({
+        domain: domain.value,
+        upstream: upstream.value,
+        directives,
+      }),
+    });
+    domain.value = "";
+    upstream.value = "";
+    resetDirectives();
+    await refresh();
+  } catch (error) {
+    routeNote.textContent = error.message;
+  }
 });
 
 document.querySelector("#leave").addEventListener("click", () => {

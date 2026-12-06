@@ -27,6 +27,8 @@ pub async fn serve(
         .route("/api/domains", get(list).post(add))
         .route("/api/domains/issue", post(issue_now))
         .route("/api/domains/remove", post(remove))
+        .route("/api/routes", get(list_routes).post(add_route))
+        .route("/api/routes/remove", post(remove_route))
         .route("/api/files", get(download))
         .with_state(app);
     axum::serve(listener, router)
@@ -75,6 +77,31 @@ async fn remove(State(app): State<App>, _: Authed, Json(body): Json<DomainBody>)
     }
 }
 
+async fn list_routes(State(app): State<App>, _: Authed) -> Response {
+    match app.list_routes() {
+        Ok(routes) => Json(routes).into_response(),
+        Err(error) => failure(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    }
+}
+
+async fn add_route(State(app): State<App>, _: Authed, Json(body): Json<RouteBody>) -> Response {
+    match app.add_route(&body.domain, &body.upstream, &body.directives) {
+        Ok(domain) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "domain": domain })),
+        )
+            .into_response(),
+        Err(error) => failure(status_for(&error), &error.to_string()),
+    }
+}
+
+async fn remove_route(State(app): State<App>, _: Authed, Json(body): Json<DomainBody>) -> Response {
+    match app.remove_domain(&body.domain) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(error) => failure(status_for(&error), &error.to_string()),
+    }
+}
+
 async fn download(State(app): State<App>, _: Authed, Query(query): Query<FileQuery>) -> Response {
     match app.read_file(&query.domain, &query.which) {
         Ok(bytes) => {
@@ -99,6 +126,14 @@ async fn download(State(app): State<App>, _: Authed, Query(query): Query<FileQue
 #[derive(Deserialize)]
 struct DomainBody {
     domain: String,
+}
+
+#[derive(Deserialize)]
+struct RouteBody {
+    domain: String,
+    upstream: String,
+    #[serde(default)]
+    directives: String,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +210,7 @@ mod tests {
                 state_dir: dir.path().into(),
                 renew_before_ms: 30 * DAY_MS,
                 retry_base_ms: 15_000,
+                nginx_public_port: 9443,
             },
             "desk-key".into(),
         );
@@ -197,6 +233,9 @@ mod tests {
             .await
             .unwrap();
         assert!(page.contains("证书签发"), "{page}");
+        assert!(page.contains("代理"), "{page}");
+        assert!(page.contains("增加一行"), "{page}");
+        assert!(page.contains("原生配置"), "{page}");
 
         let denied = client
             .get(format!("{base}/api/domains"))
@@ -234,6 +273,46 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(removed.status(), StatusCode::OK);
+
+        let created_route = client
+            .post(format!("{base}/api/routes"))
+            .header("authorization", "Bearer desk-key")
+            .json(&serde_json::json!({
+                "domain": "ServiceA.home.Example.com",
+                "upstream": " http://servicea:8080 ",
+                "directives": "proxy_read_timeout 300s;"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created_route.status(), StatusCode::CREATED);
+
+        let routes: serde_json::Value = client
+            .get(format!("{base}/api/routes"))
+            .header("authorization", "Bearer desk-key")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(routes["routes"][0]["domain"], "servicea.home.example.com");
+        assert_eq!(routes["routes"][0]["upstream"], "http://servicea:8080");
+        assert_eq!(routes["routes"][0]["published"], false);
+
+        let rejected = client
+            .post(format!("{base}/api/routes"))
+            .header("authorization", "Bearer desk-key")
+            .json(&serde_json::json!({
+                "domain": "serviceb.home.example.com",
+                "upstream": "http://serviceb:8080",
+                "directives": "location / { alias /; }"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+
         cancel.cancel();
     }
 }

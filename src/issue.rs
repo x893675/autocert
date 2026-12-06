@@ -23,7 +23,7 @@ pub const CERTIFICATE: &str = "certificate.pem";
 pub const CHAIN: &str = "chain.pem";
 const STATE: &str = "state.json";
 const NAME: &str = "name.txt";
-const FULLCHAIN: &str = "fullchain.pem";
+pub(crate) const FULLCHAIN: &str = "fullchain.pem";
 
 /// How long a finished campaign waits before the next one, matching the service's hourly check.
 const CAMPAIGN_PAUSE_MS: u64 = HOUR_MS;
@@ -34,6 +34,8 @@ pub struct Settings {
     pub renew_before_ms: u64,
     /// Base delay for [`retry::backoff`].
     pub retry_base_ms: u64,
+    /// Port browsers use to reach nginx. Sent as `X-Forwarded-Port`.
+    pub nginx_public_port: u16,
 }
 
 /// Shared by the issuer loop and the HTTP API. Domains live as directories under `state_dir`.
@@ -245,6 +247,7 @@ impl App {
         if !dir.is_dir() {
             bail!("unknown domain {domain}");
         }
+        crate::nginx::unpublish(&self.inner.settings.state_dir, &domain)?;
         fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
         drop(_guard);
         self.wake();
@@ -317,6 +320,68 @@ impl App {
         fs::read(&path).with_context(|| format!("reading {}", path.display()))
     }
 
+    pub fn add_route(&self, raw: &str, upstream: &str, directives: &str) -> Result<String> {
+        let domain = normalize_domain(raw)?;
+        let upstream = crate::nginx::normalize_upstream(upstream)?;
+        let directives = crate::nginx::normalize_directives(directives)?;
+        let _guard = self.lock();
+        ensure_material(&self.inner.settings.state_dir, &domain)?;
+        let dir = self.inner.settings.state_dir.join(directory_name(&domain));
+        crate::nginx::save_proxy(
+            &dir,
+            &crate::nginx::Proxy {
+                upstream,
+                directives,
+            },
+        )?;
+        crate::nginx::publish(
+            &self.inner.settings.state_dir,
+            &domain,
+            self.inner.settings.nginx_public_port,
+        )?;
+        drop(_guard);
+        self.wake();
+        Ok(domain)
+    }
+
+    pub fn list_routes(&self) -> Result<crate::nginx::RouteList> {
+        let _guard = self.lock();
+        let now = clock::Clock::system().now_ms();
+        let state_dir = &self.inner.settings.state_dir;
+        let mut routes = Vec::new();
+        if state_dir.is_dir() {
+            for entry in fs::read_dir(state_dir)
+                .with_context(|| format!("reading {}", state_dir.display()))?
+            {
+                let path = entry?.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(domain) = domain_of(&path) else {
+                    continue;
+                };
+                let Some(proxy) = crate::nginx::load_proxy(&path)? else {
+                    continue;
+                };
+                let info = describe(&domain, &path, now, self.inner.settings.renew_before_ms)?;
+                routes.push(crate::nginx::RouteInfo {
+                    domain: info.domain,
+                    upstream: proxy.upstream,
+                    directives: proxy.directives,
+                    status: info.status,
+                    expiry: info.expiry,
+                    last_error: info.last_error,
+                    published: crate::nginx::is_published(state_dir, &domain),
+                });
+            }
+        }
+        routes.sort_by(|left, right| left.domain.cmp(&right.domain));
+        Ok(crate::nginx::RouteList {
+            routes,
+            nginx_error: crate::nginx::read_error(state_dir),
+        })
+    }
+
     fn domain_dir(&self, domain: &str) -> Result<PathBuf> {
         let root = self
             .inner
@@ -330,6 +395,13 @@ impl App {
 
     /// Renews whatever is on disk until `cancel`. A notification starts another pass immediately.
     pub async fn run(&self, acme: &Acme, cancel: &CancellationToken) -> Result<()> {
+        {
+            let _guard = self.lock();
+            crate::nginx::publish_all(
+                &self.inner.settings.state_dir,
+                self.inner.settings.nginx_public_port,
+            )?;
+        }
         loop {
             if cancel.is_cancelled() {
                 return Ok(());
@@ -450,6 +522,7 @@ fn finish(
         Ok(issued) => {
             write_certificate(dir, &issued.certificate, &issued.chain)?;
             store_state(dir, &Persist::default())?;
+            crate::nginx::publish(&settings.state_dir, domain, settings.nginx_public_port)?;
             info!(domain, expiry = %issued.expiry, path = %dir.display(), "wrote a certificate");
             let wake = clock::parse_iso(&issued.expiry)
                 .map(|expiry| expiry.saturating_sub(settings.renew_before_ms))
@@ -531,7 +604,7 @@ fn domain_names(state_dir: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn domain_of(dir: &Path) -> Option<String> {
+pub(crate) fn domain_of(dir: &Path) -> Option<String> {
     if let Ok(text) = fs::read_to_string(dir.join(NAME))
         && let Ok(domain) = normalize_domain(text.trim())
     {
@@ -634,7 +707,7 @@ fn ensure_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_file(path: &Path, contents: &str, mode: u32) -> Result<()> {
+pub(crate) fn write_file(path: &Path, contents: &str, mode: u32) -> Result<()> {
     if let Some(parent) = path.parent() {
         ensure_dir(parent)?;
     }
@@ -768,6 +841,7 @@ mod tests {
                 state_dir: dir.path().into(),
                 renew_before_ms: 30 * clock::DAY_MS,
                 retry_base_ms: 15_000,
+                nginx_public_port: 9443,
             },
             "desk-key".into(),
         );

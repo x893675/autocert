@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod dns;
 pub mod http;
 pub mod issue;
+pub mod nginx;
 pub mod retry;
 
 /// Installs the ring crypto provider as the process default for rustls.

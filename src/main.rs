@@ -128,6 +128,10 @@ struct Config {
     /// Renew this many days before the certificate expires.
     #[arg(long, env = "RENEW_BEFORE_DAYS", default_value_t = 30)]
     renew_before_days: u64,
+
+    /// Port browsers use for HTTPS. Nginx listens on 443 in the container.
+    #[arg(long, env = "NGINX_PUBLIC_PORT", default_value_t = 443)]
+    nginx_public_port: u16,
 }
 
 fn main() -> Result<()> {
@@ -154,6 +158,9 @@ fn main() -> Result<()> {
 }
 
 async fn run(config: Config) -> Result<()> {
+    if config.nginx_public_port == 0 {
+        anyhow::bail!("NGINX_PUBLIC_PORT must be between 1 and 65535");
+    }
     let api_key = nonempty(config.api_key.as_deref()).context("API_KEY is required")?;
     let email = nonempty(config.acme_email.as_deref()).context("ACME_EMAIL is required")?;
     let eab_kid = nonempty(config.acme_eab_kid.as_deref()).context("ACME_EAB_KID is required")?;
@@ -184,6 +191,7 @@ async fn run(config: Config) -> Result<()> {
                 .renew_before_days
                 .saturating_mul(autocert::clock::DAY_MS),
             retry_base_ms: config.issuance_retry_delay_ms,
+            nginx_public_port: config.nginx_public_port,
         },
         api_key,
     );
