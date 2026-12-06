@@ -1,0 +1,37 @@
+[package]
+name = "autocert"
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/x893675/autocert"
+publish = false
+description = "Issue and renew HTTPS certificates over ACME DNS-01 and write them to disk"
+
+[[bin]]
+name = "autocert"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+axum = "0.8.8"
+base64 = "0.23.1"
+bytes = "1.12.1"
+clap = { version = "4.6.7", features = ["derive", "env"] }
+humantime = "2.4.0"
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+ring = "0.17.14"
+rustls = { version = "0.23.45", default-features = false, features = ["ring", "std"] }
+rustls-pki-types = { version = "1.15.1", features = ["std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.21"
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "fs", "process"] }
+tokio-util = { version = "0.7.19", features = ["rt"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.8"
+webpki-root-certs = "1.0.10"
+x509-parser = { version = "0.18.1", features = ["verify"] }
+
+[dev-dependencies]
+tempfile = "3.23.0"

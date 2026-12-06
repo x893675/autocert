@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>证书签发</title>
+<style>
+  :root {
+    --paper: #efe4d2;
+    --ink: #241c16;
+    --faint: #6d5e50;
+    --rule: #d9cbb6;
+    --seal: #9d342c;
+    --moss: #2d6248;
+    --wait: #8a5a12;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    color: var(--ink);
+    background:
+      radial-gradient(1200px 500px at 10% -10%, rgba(157, 52, 44, 0.08), transparent 50%),
+      linear-gradient(180deg, #f6efe4 0%, var(--paper) 40%, #e7d8c2 100%);
+    font-family: "Iowan Old Style", Palatino, "Palatino Linotype", "Songti SC", "STSong", serif;
+  }
+  .sheet {
+    width: min(880px, calc(100% - 32px));
+    margin: 28px auto 64px;
+    padding: 28px 32px 40px 36px;
+    border-left: 10px solid var(--seal);
+    background: rgba(255, 250, 242, 0.72);
+  }
+  header { display: flex; gap: 18px; align-items: center; }
+  .seal {
+    width: 64px; height: 64px;
+    display: grid; place-items: center;
+    border: 2px solid var(--seal);
+    outline: 1px solid var(--seal);
+    outline-offset: 3px;
+    color: var(--seal);
+    font-size: 28px;
+    transform: rotate(-8deg);
+    letter-spacing: 0;
+  }
+  .eyebrow {
+    margin: 0;
+    font-family: ui-monospace, "SFMono-Regular", "Source Code Pro", monospace;
+    font-size: 12px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  h1 { margin: 2px 0 0; font-size: 40px; font-weight: 500; letter-spacing: 0.04em; }
+  form, .row, .empty { font-size: 17px; }
+  #login, #desk { margin-top: 28px; }
+  label { display: block; color: var(--faint); margin-bottom: 8px; }
+  .line { display: flex; gap: 8px; }
+  input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    border-bottom: 1px solid var(--ink);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 8px 2px;
+  }
+  input:focus { outline: 2px solid transparent; border-bottom-color: var(--seal); }
+  button, .linkish {
+    border: 1px solid var(--ink);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 8px 14px;
+    cursor: pointer;
+  }
+  button:hover, .linkish:hover { background: var(--ink); color: var(--paper); }
+  button.danger { border-color: var(--seal); color: var(--seal); }
+  button.danger:hover { background: var(--seal); color: #fff8f2; }
+  .note { min-height: 1.4em; color: var(--seal); margin: 10px 0 0; }
+  .ledger { margin-top: 22px; border-top: 1px solid var(--ink); }
+  .row {
+    display: grid;
+    grid-template-columns: 1.4fr 0.7fr 0.9fr auto;
+    gap: 12px;
+    align-items: center;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .domain {
+    font-family: ui-monospace, "SFMono-Regular", "Source Code Pro", monospace;
+    font-size: 15px;
+    word-break: break-all;
+  }
+  .status { font-size: 15px; }
+  .status.ready { color: var(--moss); }
+  .status.waiting { color: var(--wait); }
+  .meta { color: var(--faint); font-size: 14px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+  .actions button { padding: 4px 8px; font-size: 14px; }
+  .empty { color: var(--faint); padding: 18px 0; }
+  .foot { margin-top: 18px; }
+  @media (max-width: 720px) {
+    .row { grid-template-columns: 1fr; }
+    .actions { justify-content: flex-start; }
+    h1 { font-size: 32px; }
+  }
+</style>
+</head>
+<body>
+  <main class="sheet">
+    <header>
+      <div class="seal" aria-hidden="true">签</div>
+      <div>
+        <p class="eyebrow">DNS-01</p>
+        <h1>证书签发</h1>
+      </div>
+    </header>
+
+    <section id="login">
+      <label for="key">访问密钥</label>
+      <form id="login-form" class="line">
+        <input id="key" type="password" autocomplete="current-password" required>
+        <button type="submit">进入</button>
+      </form>
+      <p id="login-note" class="note" role="status"></p>
+    </section>
+
+    <section id="desk" hidden>
+      <form id="add-form" class="line">
+        <input id="domain" placeholder="example.com 或 *.example.com" autocomplete="off" required>
+        <button type="submit">添加</button>
+      </form>
+      <p id="desk-note" class="note" role="status"></p>
+      <div id="ledger" class="ledger"></div>
+      <p class="foot"><button type="button" id="leave">退出</button></p>
+    </section>
+  </main>
+<script>
+const storageKey = "cert.apiKey";
+const labels = { ready: "已签发", issuing: "签发中", renewing: "续期中", waiting: "等待重试" };
+
+const login = document.querySelector("#login");
+const desk = document.querySelector("#desk");
+const loginNote = document.querySelector("#login-note");
+const deskNote = document.querySelector("#desk-note");
+const ledger = document.querySelector("#ledger");
+let timer = 0;
+
+function key() { return sessionStorage.getItem(storageKey) || ""; }
+
+async function api(path, options) {
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      authorization: "Bearer " + key(),
+      ...(options && options.body ? { "content-type": "application/json" } : {}),
+    },
+  });
+  const text = await response.text();
+  const body = text ? JSON.parse(text) : {};
+  if (response.status === 401) {
+    sessionStorage.removeItem(storageKey);
+    showLogin("密钥不正确");
+    throw new Error("密钥不正确");
+  }
+  if (!response.ok) throw new Error(body.error || response.statusText);
+  return body;
+}
+
+function showLogin(message) {
+  clearInterval(timer);
+  login.hidden = false;
+  desk.hidden = true;
+  loginNote.textContent = message || "";
+}
+
+function showDesk() {
+  login.hidden = true;
+  desk.hidden = false;
+  refresh();
+  clearInterval(timer);
+  timer = setInterval(refresh, 4000);
+}
+
+async function refresh() {
+  try {
+    const body = await api("/api/domains");
+    draw(body.domains || []);
+  } catch (error) {
+    if (key()) deskNote.textContent = error.message;
+  }
+}
+
+function draw(domains) {
+  ledger.replaceChildren();
+  if (domains.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "还没有域名。添加后会立即开始签发。";
+    ledger.append(empty);
+    return;
+  }
+  for (const item of domains) {
+    const row = document.createElement("article");
+    row.className = "row";
+    const name = document.createElement("div");
+    name.className = "domain";
+    name.textContent = item.domain;
+    const status = document.createElement("div");
+    status.className = "status " + item.status;
+    status.textContent = labels[item.status] || item.status;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = item.expiry ? "到期 " + item.expiry.replace(".000Z", "Z") : (item.lastError || "还没有证书");
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    actions.append(
+      button("立即签发", () => act("/api/domains/issue", item.domain)),
+      button("下载证书", () => download(item.domain, "fullchain")),
+      button("下载私钥", () => download(item.domain, "private-key")),
+      button("删除", () => {
+        if (confirm("删除 " + item.domain + " 及其私钥和证书？")) act("/api/domains/remove", item.domain);
+      }, "danger"),
+    );
+    row.append(name, status, meta, actions);
+    ledger.append(row);
+  }
+}
+
+function button(text, onClick, className) {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.textContent = text;
+  if (className) node.className = className;
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+async function act(path, domain) {
+  deskNote.textContent = "";
+  try {
+    await api(path, { method: "POST", body: JSON.stringify({ domain }) });
+    await refresh();
+  } catch (error) {
+    deskNote.textContent = error.message;
+  }
+}
+
+async function download(domain, which) {
+  deskNote.textContent = "";
+  const response = await fetch("/api/files?domain=" + encodeURIComponent(domain) + "&which=" + which, {
+    headers: { authorization: "Bearer " + key() },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    deskNote.textContent = body.error || "下载失败";
+    return;
+  }
+  const blob = await response.blob();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = domain.replace("*", "wildcard") + "-" + which + ".pem";
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+document.querySelector("#login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  sessionStorage.setItem(storageKey, document.querySelector("#key").value);
+  try {
+    await api("/api/domains");
+    showDesk();
+  } catch (error) {
+    loginNote.textContent = error.message;
+  }
+});
+
+document.querySelector("#add-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.querySelector("#domain");
+  await act("/api/domains", input.value);
+  input.value = "";
+});
+
+document.querySelector("#leave").addEventListener("click", () => {
+  sessionStorage.removeItem(storageKey);
+  showLogin("");
+});
+
+if (key()) showDesk();
+</script>
+</body>
+</html>
